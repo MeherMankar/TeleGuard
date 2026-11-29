@@ -140,6 +140,19 @@ python main.py
 2. Choose: session string, .session file, Pyrogram string, TData folder, or ZIP bulk import
 3. The bot detects the format and converts automatically
 
+## 🌐 Proxy Settings
+
+Each bot user who owns Telegram accounts can manage their own proxies in
+**Proxy Manager** in the dashboard. To use proxies from Webshare, choose
+**Import list** and enter your Webshare API key. TeleGuard uses the key to fetch
+your direct proxy list; it does not save the key. Imported proxies belong to your
+user account, are not shared with other bot users, and can be tested, set as a
+default, or assigned to your Telegram accounts using the existing proxy routing
+controls.
+
+Manual SOCKS5, HTTP, and MTProto proxy details and Telegram proxy links remain
+available in Proxy Manager.
+
 ---
 
 ## 🛡️ OTP Destroyer

@@ -374,9 +374,11 @@ export function ProxyManagerPage({ isOpen, onClose }: ProxyManagerPageProps) {
 
           {showWebshareForm && (
             <div className="space-y-3 rounded-lg border border-white/[0.08] bg-[#1d2935] p-4">
-              <h3 className="text-sm font-semibold">Import from Webshare</h3>
+              <h3 className="text-sm font-semibold">Import your Webshare proxies</h3>
               <p className="text-xs leading-relaxed text-gray-400">
-                The API key is used only to fetch your proxy list and is not saved.
+                Use your Webshare API key to add your proxies to your account. They remain private
+                to you and can be assigned to your Telegram accounts. The API key is used only for
+                this import and is not saved.
               </p>
               <input
                 value={webshareApiKey}
