@@ -329,6 +329,14 @@ class SpamAppealHandler:
                 "verify you are a human" in message_text
                 or "telegram.org/captcha" in event.message.text
             ):
+                # Don't re-enter captcha handling if we already solved/attempted it
+                current_state = state.get("state", "")
+                if current_state in ("captcha_solved", "captcha_solving", "final_submitted"):
+                    logger.info(
+                        "Skipping duplicate captcha message for user %s (state=%s)",
+                        user_id, current_state,
+                    )
+                    return
                 urls = re.findall(
                     r"https://telegram\.org/captcha[^\s\)]+", event.message.text
                 )
@@ -821,7 +829,7 @@ Generate 4 diverse examples:"""
         user has configured their API key, then falls back to manual."""
         try:
             state = self.active_appeals[user_id]
-            state["state"] = "waiting_manual_captcha"
+            state["state"] = "captcha_solving"   # block re-entry immediately
             state["captcha_url"] = captcha_url  # Fix 7: store URL for refresh
 
             account_name = state.get("account_name", "Unknown Account")
@@ -846,7 +854,13 @@ Generate 4 diverse examples:"""
                         f"⏳ Clicking Done in @spambot...",
                     )
                     await asyncio.sleep(3)
-                    await self._auto_click_done(user_id)
+                    # Guard: bail if appeal was cancelled while we were solving
+                    if user_id not in self.active_appeals:
+                        return
+                    clicked = await self._auto_click_done(user_id)
+                    # Complete regardless — @spambot re-sending the captcha URL
+                    # after a click is a loop we must not re-enter.
+                    await self._complete_appeal(user_id, bool(clicked))
                     return
                 else:
                     await self._notify_user(
@@ -856,7 +870,7 @@ Generate 4 diverse examples:"""
                     )
 
             # ── Manual fallback path ──────────────────────────────────────────
-            # Build status/key-management button alongside the usual captcha buttons
+            state["state"] = "waiting_manual_captcha"
             key_status, key_buttons = await self._peak_key_menu(user_id)
             buttons = [
                 [Button.inline("✅ I completed the captcha", b"captcha_done")],
@@ -885,8 +899,11 @@ Generate 4 diverse examples:"""
             logger.error(f"Error handling manual captcha: {e}")
             await self._notify_user(user_id, "❌ Error setting up manual verification.")
 
-    async def _auto_click_done(self, user_id: int):
-        """Automatically find and click Done button"""
+    async def _auto_click_done(self, user_id: int) -> bool:
+        """Automatically find and click Done button. Returns True if clicked."""
+        # Bail immediately if the appeal was already cancelled/completed
+        if user_id not in self.active_appeals:
+            return False
         try:
             # Get account name and specific client
             account_name = self.active_appeals[user_id].get(
@@ -897,15 +914,23 @@ Generate 4 diverse examples:"""
                 await self._notify_user(
                     user_id, f"❌ Account '{account_name}' client not found."
                 )
-                return
+                return False
 
             # Realistic human behavior: read confirmation, then look for button
             confirmation_reading = random.uniform(3.0, 6.0)
             await asyncio.sleep(confirmation_reading)
 
+            # Bail if appeal was cancelled during the sleep
+            if user_id not in self.active_appeals:
+                return False
+
             # Additional thinking/scanning time
             scanning_delay = random.uniform(2.0, 4.0)
             await asyncio.sleep(scanning_delay)
+
+            if user_id not in self.active_appeals:
+                return False
+
             async for message in client.iter_messages("spambot", limit=10):
                 if message.buttons:
                     for row in message.buttons:
@@ -916,7 +941,7 @@ Generate 4 diverse examples:"""
                                     user_id,
                                     f"✅ **{account_name}:** Automatically clicked 'Done' button!",
                                 )
-                                return
+                                return True
 
             await self._notify_user(
                 user_id,
@@ -927,6 +952,7 @@ Generate 4 diverse examples:"""
                 "3. Click it to complete the appeal\n\n"
                 "If no button is visible, the appeal may already be submitted.",
             )
+            return False
         except Exception as e:
             logger.error(f"Error auto-clicking done: {e}")
             await self._notify_user(
@@ -934,6 +960,7 @@ Generate 4 diverse examples:"""
                 f"⚠️ **{account_name}: Manual Action Required**\n\n"
                 "Please go to @spambot and click the 'Done' button to complete your appeal.",
             )
+            return False
 
     async def _submit_appeal_message(self, user_id: int):
         """Submit AI-selected appeal message with extremely human-like behavior"""
@@ -1773,7 +1800,8 @@ Generate 4 diverse examples:"""
                     "⏳ Please wait..."
                 )
                 await asyncio.sleep(3)
-                await self._auto_click_done(user_id)
+                clicked = await self._auto_click_done(user_id)
+                await self._complete_appeal(user_id, bool(clicked))
             elif action == "refresh":
                 captcha_url = state.get("captcha_url", "")
                 if captcha_url:
