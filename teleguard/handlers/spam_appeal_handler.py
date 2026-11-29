@@ -777,47 +777,98 @@ Generate 4 diverse examples:"""
 
     async def _solve_captcha_with_peak(self, user_id: int, captcha_url: str) -> Optional[str]:
         """
-        Try to solve the telegram.org/captcha Turnstile widget via Peak.fo.
+        Solve the telegram.org/captcha Turnstile widget via Peak.fo and
+        submit the token back to Telegram's server.
 
-        The page embeds a Cloudflare Turnstile widget (data-sitekey).  Peak.fo
-        solves it and returns a token.  Returns the token string on success,
-        None on any failure (caller falls back to manual).
+        Flow:
+          1. GET captcha_url → extract Turnstile sitekey + hidden form fields
+          2. Send to Peak.fo → receive cf-turnstile-response token
+          3. POST token + hidden fields back to the form action URL
+             (this replicates what the page's JS callback does in a real browser)
 
-        Note: the token still needs to be submitted back to @spambot through
-        the Telegram client — this method only fetches the token.
+        Returns the token string on success, None on any failure.
         """
         key = await self._get_user_peak_key(user_id)
         if not key:
             return None
         try:
             import httpx
-            from peak import AsyncPeak, PeakError
+            from peak import AsyncPeak
 
-            # 1. Fetch the captcha page to extract the Turnstile sitekey
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True) as http:
+            headers = {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/136.0.0.0 Safari/537.36"
+                ),
+                "Accept-Language": "en-US,en;q=0.9",
+            }
+
+            # 1. Fetch the captcha page to extract sitekey + any hidden fields
+            async with httpx.AsyncClient(
+                timeout=30, follow_redirects=True, headers=headers
+            ) as http:
                 resp = await http.get(captcha_url)
                 html = resp.text
+                final_url = str(resp.url)
 
-            sitekey_match = re.search(
-                r'data-sitekey=["\']([^"\']+)["\']', html
-            )
+            sitekey_match = re.search(r'data-sitekey=["\']([^"\']+)["\']', html)
             if not sitekey_match:
                 logger.warning("Peak: no Turnstile sitekey found on %s", captcha_url)
                 return None
 
             sitekey = sitekey_match.group(1)
-            logger.info("Peak: solving Turnstile sitekey=%s url=%s", sitekey, captcha_url)
+            logger.info("Peak: sitekey=%s  url=%s", sitekey, final_url)
 
-            # 2. Solve via Peak.fo
-            async with AsyncPeak(key, timeout=90, retries=1) as client:
-                result = await client.solve_turnstile(captcha_url, sitekey)
+            # 2. Extract any hidden form fields (action, nonce, etc.)
+            from html.parser import HTMLParser
+            hidden_fields: dict = {}
+            form_action = final_url  # default POST target is the same URL
 
-            token = result.get("token") if isinstance(result, dict) else getattr(result, "token", None)
-            if token:
-                logger.info("Peak: Turnstile solved successfully")
-                return token
+            class _FormParser(HTMLParser):
+                def handle_starttag(self, tag, attrs):
+                    a = dict(attrs)
+                    if tag == "form" and a.get("method", "").lower() == "post":
+                        nonlocal form_action
+                        form_action = a.get("action") or final_url
+                    if tag == "input" and a.get("type") == "hidden":
+                        name = a.get("name")
+                        if name:
+                            hidden_fields[name] = a.get("value", "")
 
-            logger.warning("Peak: solve returned no token: %s", result)
+            _FormParser().feed(html)
+            if form_action and not form_action.startswith("http"):
+                from urllib.parse import urljoin
+                form_action = urljoin(final_url, form_action)
+
+            # 3. Solve via Peak.fo
+            async with AsyncPeak(key, timeout=90, retries=1) as peak:
+                result = await peak.solve_turnstile(final_url, sitekey)
+
+            token = (
+                result.get("token") if isinstance(result, dict)
+                else getattr(result, "token", None)
+            )
+            if not token:
+                logger.warning("Peak: solve returned no token: %s", result)
+                return None
+
+            logger.info("Peak: Turnstile token obtained, submitting to %s", form_action)
+
+            # 4. POST the token back — this is what the page's JS callback does
+            hidden_fields["cf-turnstile-response"] = token
+            async with httpx.AsyncClient(
+                timeout=30, follow_redirects=True, headers=headers
+            ) as http:
+                post_resp = await http.post(form_action, data=hidden_fields)
+                logger.info(
+                    "Peak: POST %s → %s", form_action, post_resp.status_code
+                )
+                # Any 2xx or redirect means Telegram accepted it
+                if post_resp.status_code < 400:
+                    return token
+
+            logger.warning("Peak: POST rejected with status %s", post_resp.status_code)
             return None
 
         except Exception as e:
