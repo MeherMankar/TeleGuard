@@ -875,6 +875,52 @@ Generate 4 diverse examples:"""
             logger.warning("Peak auto-solve failed (%s): %s", type(e).__name__, e)
             return None
 
+    async def _verify_appeal_success(self, user_id: int, account_name: str) -> Optional[bool]:
+        """
+        Send /start to @spambot and read the reply to determine whether the
+        appeal actually registered.
+
+        Returns:
+          True  — @spambot confirms no limits or appeal submitted
+          False — @spambot still shows the captcha / restriction page
+          None  — could not determine (timeout, no client, etc.)
+        """
+        try:
+            client = await self._get_user_client(user_id, account_name)
+            if not client:
+                return None
+
+            await client.send_message("spambot", "/start")
+            # Give @spambot a moment to reply
+            await asyncio.sleep(6)
+
+            async for message in client.iter_messages("spambot", limit=3):
+                text = (message.text or "").lower()
+                # Appeal submitted / no restrictions
+                if any(k in text for k in (
+                    "no limits", "good news", "already submitted",
+                    "supervisors will check", "complaint has been registered",
+                )):
+                    logger.info("Peak verify: appeal confirmed for %s", account_name)
+                    return True
+                # Still being asked for captcha / restriction still active
+                if any(k in text for k in (
+                    "telegram.org/captcha", "verify you are a human",
+                    "sorry that you had to contact",
+                )):
+                    logger.info("Peak verify: captcha still present for %s", account_name)
+                    return False
+                # Time-based restriction — appeal went through but needs waiting
+                if "limited until" in text or "automatically released" in text:
+                    logger.info("Peak verify: time-based restriction for %s", account_name)
+                    return True
+
+            return None  # No matching message found
+
+        except Exception as e:
+            logger.warning("Appeal verify failed for %s: %s", account_name, e)
+            return None
+
     async def _handle_manual_captcha(self, user_id: int, captcha_url: str):
         """Handle captcha verification — tries Peak.fo auto-solve first when the
         user has configured their API key, then falls back to manual."""
@@ -905,13 +951,43 @@ Generate 4 diverse examples:"""
                         f"⏳ Clicking Done in @spambot...",
                     )
                     await asyncio.sleep(3)
-                    # Guard: bail if appeal was cancelled while we were solving
                     if user_id not in self.active_appeals:
                         return
-                    clicked = await self._auto_click_done(user_id)
-                    # Complete regardless — @spambot re-sending the captcha URL
-                    # after a click is a loop we must not re-enter.
-                    await self._complete_appeal(user_id, bool(clicked))
+                    await self._auto_click_done(user_id)
+
+                    # ── Verify with @spambot that the appeal actually landed ──
+                    if user_id not in self.active_appeals:
+                        return
+                    await self._notify_user(
+                        user_id,
+                        f"🔍 **Verifying appeal status for {account_name}...**",
+                    )
+                    await asyncio.sleep(5)
+                    verified = await self._verify_appeal_success(user_id, account_name)
+                    if verified is True:
+                        await self._complete_appeal(user_id, True)
+                    elif verified is False:
+                        # Captcha solve didn't register — fall back to manual
+                        state["state"] = "waiting_manual_captcha"
+                        await self._notify_user(
+                            user_id,
+                            f"⚠️ **Captcha verification not confirmed by @spambot.**\n\n"
+                            f"The token was submitted but Telegram hasn't acknowledged it yet.\n"
+                            f"Please complete the captcha manually:\n\n"
+                            f"🔗 `{captcha_url}`\n\n"
+                            f"Then come back and tap **✅ I completed the captcha**.",
+                        )
+                        key_status, key_buttons = await self._peak_key_menu(user_id)
+                        buttons = [
+                            [Button.inline("✅ I completed the captcha", b"captcha_done")],
+                            [Button.inline("🔄 Get new captcha link", b"captcha_refresh")],
+                            [Button.inline("❌ Cancel appeal", b"captcha_cancel")],
+                            *key_buttons,
+                        ]
+                        await self.bot.send_message(user_id, "Choose an action:", buttons=buttons)
+                    else:
+                        # Could not determine — complete optimistically
+                        await self._complete_appeal(user_id, True)
                     return
                 else:
                     await self._notify_user(
