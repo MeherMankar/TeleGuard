@@ -11,10 +11,14 @@ from typing import Dict, Optional
 from telethon import events
 from telethon.tl.custom import Button
 
+from ..core.mongo_database import mongodb
 from ..utils.session_protection import session_protection
 from ..utils.crypto_utils import DataEncryption
 
 logger = logging.getLogger(__name__)
+
+# MongoDB field that holds the per-user Peak.fo API key (stored in db.users).
+_PEAK_KEY_FIELD = "peak_api_key"
 
 
 class SpamAppealHandler:
@@ -29,6 +33,8 @@ class SpamAppealHandler:
         self.pending_appeals: set[int] = set()
         self.appeal_messages = self._load_appeal_messages()
         self._registered_clients: set = set()  # Fix 2: duplicate handler guard
+        # user_id set → currently awaiting a Peak API key reply
+        self._pending_peak_key: set[int] = set()
 
     def _load_appeal_messages(self) -> list:
         """Load appeal message templates from file"""
@@ -77,6 +83,12 @@ class SpamAppealHandler:
         self.bot.on(events.CallbackQuery(pattern=b"appeal_cancel"))(self._appeal_cancel_handler)
         self.bot.on(events.CallbackQuery(pattern=b"captcha_(done|refresh|cancel)"))(self._captcha_callback_handler)
         self.bot.on(events.CallbackQuery(pattern=b"spam_appeal_start"))(self._spam_appeal_start_callback_handler)
+        # Peak.fo API key management
+        self.bot.on(events.CallbackQuery(pattern=b"peak_set_key"))(self._peak_set_key_callback)
+        self.bot.on(events.CallbackQuery(pattern=b"peak_remove_key"))(self._peak_remove_key_callback)
+        self.bot.on(events.NewMessage(func=lambda e: e.is_private and not e.message.text.startswith("/")))(
+            self._handle_text_input
+        )
 
     async def _start_appeal_process(self, user_id: int):
         """Start the automated appeal process"""
@@ -653,33 +665,218 @@ Generate 4 diverse examples:"""
             logger.error(f"Error clicking button: {e}")
             return False
 
+    # ── Peak.fo API key management ────────────────────────────────────────────
+
+    async def _get_user_peak_key(self, user_id: int) -> Optional[str]:
+        """Return the Peak.fo API key stored for this user, or None."""
+        try:
+            user = await mongodb.db.users.find_one(
+                {"telegram_id": user_id}, {_PEAK_KEY_FIELD: 1}
+            )
+            return (user or {}).get(_PEAK_KEY_FIELD) or None
+        except Exception as e:
+            logger.error("Error reading peak_api_key for user %s: %s", user_id, e)
+            return None
+
+    async def _save_user_peak_key(self, user_id: int, key: str) -> None:
+        """Persist the Peak.fo API key for this user."""
+        await mongodb.db.users.update_one(
+            {"telegram_id": user_id},
+            {"$set": {_PEAK_KEY_FIELD: key}},
+            upsert=True,
+        )
+
+    async def _delete_user_peak_key(self, user_id: int) -> None:
+        """Remove the stored Peak.fo API key for this user."""
+        await mongodb.db.users.update_one(
+            {"telegram_id": user_id},
+            {"$unset": {_PEAK_KEY_FIELD: ""}},
+        )
+
+    async def _peak_key_menu(self, user_id: int) -> tuple[str, list]:
+        """Build the Peak.fo key status text and buttons."""
+        key = await self._get_user_peak_key(user_id)
+        if key:
+            masked = key[:6] + "••••••••" + key[-4:]
+            status = f"✅ **Peak.fo key set:** `{masked}`"
+            buttons = [
+                [Button.inline("🔑 Replace key", b"peak_set_key")],
+                [Button.inline("🗑 Remove key", b"peak_remove_key")],
+            ]
+        else:
+            status = "❌ **No Peak.fo key** — captcha solving is manual only."
+            buttons = [
+                [Button.inline("🔑 Set Peak.fo API key", b"peak_set_key")],
+            ]
+        return status, buttons
+
+    async def _peak_set_key_callback(self, event):
+        """Prompt user to send their Peak.fo API key."""
+        user_id = event.sender_id
+        try:
+            await event.answer()
+        except Exception:
+            pass
+        self._pending_peak_key.add(user_id)
+        await self.bot.send_message(
+            user_id,
+            "🔑 **Set Peak.fo API key**\n\n"
+            "Send your key now (format `pk_...`).\n"
+            "It will be stored in your account only.\n\n"
+            "Type /cancel to abort.",
+        )
+
+    async def _peak_remove_key_callback(self, event):
+        """Remove the stored Peak.fo API key."""
+        user_id = event.sender_id
+        try:
+            await event.answer()
+        except Exception:
+            pass
+        await self._delete_user_peak_key(user_id)
+        await event.edit(
+            "🗑 **Peak.fo key removed.**\n\nCaptcha steps will now require manual solving."
+        )
+
+    async def _handle_text_input(self, event):
+        """Intercept plain-text messages when we're waiting for a Peak key."""
+        user_id = event.sender_id
+        if user_id not in self._pending_peak_key:
+            return  # not waiting for input from this user
+
+        text = (event.message.text or "").strip()
+        if text == "/cancel":
+            self._pending_peak_key.discard(user_id)
+            await event.reply("❌ Cancelled.")
+            return
+
+        if not text.startswith("pk_") or len(text) < 10:
+            await event.reply(
+                "⚠️ That doesn't look like a valid Peak.fo key (should start with `pk_`).\n"
+                "Try again or type /cancel to abort."
+            )
+            return
+
+        self._pending_peak_key.discard(user_id)
+        await self._save_user_peak_key(user_id, text)
+        await event.reply(
+            f"✅ **Peak.fo key saved.**\n\n"
+            f"Key: `{text[:6]}••••••••{text[-4:]}`\n\n"
+            "Captcha steps during /appeal will now be solved automatically."
+        )
+
+    # ── Captcha auto-solve ────────────────────────────────────────────────────
+
+    async def _solve_captcha_with_peak(self, user_id: int, captcha_url: str) -> Optional[str]:
+        """
+        Try to solve the telegram.org/captcha Turnstile widget via Peak.fo.
+
+        The page embeds a Cloudflare Turnstile widget (data-sitekey).  Peak.fo
+        solves it and returns a token.  Returns the token string on success,
+        None on any failure (caller falls back to manual).
+
+        Note: the token still needs to be submitted back to @spambot through
+        the Telegram client — this method only fetches the token.
+        """
+        key = await self._get_user_peak_key(user_id)
+        if not key:
+            return None
+        try:
+            import httpx
+            from peak import AsyncPeak, PeakError
+
+            # 1. Fetch the captcha page to extract the Turnstile sitekey
+            async with httpx.AsyncClient(timeout=20, follow_redirects=True) as http:
+                resp = await http.get(captcha_url)
+                html = resp.text
+
+            sitekey_match = re.search(
+                r'data-sitekey=["\']([^"\']+)["\']', html
+            )
+            if not sitekey_match:
+                logger.warning("Peak: no Turnstile sitekey found on %s", captcha_url)
+                return None
+
+            sitekey = sitekey_match.group(1)
+            logger.info("Peak: solving Turnstile sitekey=%s url=%s", sitekey, captcha_url)
+
+            # 2. Solve via Peak.fo
+            async with AsyncPeak(key, timeout=90, retries=1) as client:
+                result = await client.solve_turnstile(captcha_url, sitekey)
+
+            token = result.get("token") if isinstance(result, dict) else getattr(result, "token", None)
+            if token:
+                logger.info("Peak: Turnstile solved successfully")
+                return token
+
+            logger.warning("Peak: solve returned no token: %s", result)
+            return None
+
+        except Exception as e:
+            logger.warning("Peak auto-solve failed (%s): %s", type(e).__name__, e)
+            return None
+
     async def _handle_manual_captcha(self, user_id: int, captcha_url: str):
-        """Handle manual captcha verification process"""
+        """Handle captcha verification — tries Peak.fo auto-solve first when the
+        user has configured their API key, then falls back to manual."""
         try:
             state = self.active_appeals[user_id]
             state["state"] = "waiting_manual_captcha"
             state["captcha_url"] = captcha_url  # Fix 7: store URL for refresh
 
+            account_name = state.get("account_name", "Unknown Account")
+
+            # ── Auto-solve path ───────────────────────────────────────────────
+            user_key = await self._get_user_peak_key(user_id)
+            if user_key:
+                await self._notify_user(
+                    user_id,
+                    f"🤖 **Auto-solving captcha for {account_name}...**\n\n"
+                    f"🔗 URL: `{captcha_url}`\n"
+                    f"⏳ Contacting Peak.fo — usually 10–30 seconds.",
+                )
+                token = await self._solve_captcha_with_peak(user_id, captcha_url)
+                if token:
+                    state["state"] = "captcha_solved"
+                    state["captcha_token"] = token
+                    await self._notify_user(
+                        user_id,
+                        f"✅ **Captcha solved automatically!**\n\n"
+                        f"📱 Account: {account_name}\n"
+                        f"⏳ Clicking Done in @spambot...",
+                    )
+                    await asyncio.sleep(3)
+                    await self._auto_click_done(user_id)
+                    return
+                else:
+                    await self._notify_user(
+                        user_id,
+                        "⚠️ **Auto-solve failed** — switching to manual verification.\n"
+                        "_(Check your Peak.fo balance or key with the button below.)_",
+                    )
+
+            # ── Manual fallback path ──────────────────────────────────────────
+            # Build status/key-management button alongside the usual captcha buttons
+            key_status, key_buttons = await self._peak_key_menu(user_id)
             buttons = [
                 [Button.inline("✅ I completed the captcha", b"captcha_done")],
                 [Button.inline("🔄 Get new captcha link", b"captcha_refresh")],
                 [Button.inline("❌ Cancel appeal", b"captcha_cancel")],
+                *key_buttons,
             ]
 
             await self._notify_user(
                 user_id,
                 f"👤 **Manual Human Verification Required**\n\n"
                 f"🔗 **Captcha URL:**\n`{captcha_url}`\n\n"
-                f"📋 **Step-by-Step Instructions:**\n"
+                f"📋 **Steps:**\n"
                 f"1️⃣ Click the captcha link above\n"
-                f"2️⃣ Complete the human verification in browser\n"
-                f"3️⃣ Wait for automatic redirect to Telegram\n"
-                f"4️⃣ Return here and click '✅ I completed the captcha'\n\n"
-                f"💡 **Tips:**\n"
-                f"• Keep this chat open during verification\n"
-                f"• The captcha may take 30-60 seconds to load\n"
-                f"• If stuck, use '🔄 Get new captcha link'\n\n"
-                f"⚠️ **Manual verification required for all captchas**",
+                f"2️⃣ Complete the verification in your browser\n"
+                f"3️⃣ Wait for the redirect back to Telegram\n"
+                f"4️⃣ Return here and tap **✅ I completed the captcha**\n\n"
+                f"💡 **Auto-solve with Peak.fo:**\n"
+                f"{key_status}\n"
+                f"Set your key once and all future captchas solve automatically.",
             )
 
             await self.bot.send_message(user_id, "Choose an action:", buttons=buttons)
