@@ -775,7 +775,73 @@ Generate 4 diverse examples:"""
 
     # ── Captcha auto-solve ────────────────────────────────────────────────────
 
-    async def _solve_captcha_with_peak(self, user_id: int, captcha_url: str) -> Optional[str]:
+    async def _get_account_ua(self, user_id: int, account_name: str) -> str:
+        """
+        Build a browser User-Agent from the device info on the account's
+        active Telethon session — the same device Telegram has on record
+        for this login.
+        Falls back to a generic modern Android Chrome UA if unavailable.
+        """
+        try:
+            # Read directly from the in-memory user client — no DB round-trip.
+            user_clients = self.bot_manager.user_clients.get(user_id, {})
+            client = user_clients.get(account_name)
+            if client and client.is_connected() and hasattr(client, "session"):
+                device_model  = getattr(client.session, "device_model",  "") or ""
+                system_version = getattr(client.session, "system_version", "") or ""
+                android_ver = system_version.replace("Android ", "").strip() or "14"
+                if device_model:
+                    ua = (
+                        f"Mozilla/5.0 (Linux; Android {android_ver}; {device_model}) "
+                        f"AppleWebKit/537.36 (KHTML, like Gecko) "
+                        f"Chrome/136.0.0.0 Mobile Safari/537.36"
+                    )
+                    logger.info(
+                        "Peak: UA from session device=%s sys=%s",
+                        device_model, system_version,
+                    )
+                    return ua
+        except Exception as e:
+            logger.debug("Could not read device info from session: %s", e)
+        logger.info("Peak: using fallback UA")
+        return (
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/136.0.0.0 Mobile Safari/537.36"
+        )
+        """Return an http(s)://user:pass@host:port proxy URL for the account, or None."""
+        try:
+            from ..core.mongo_database import mongodb
+            from ..core.proxy_manager import proxy_manager
+            from ..utils.crypto_utils import DataEncryption
+
+            account = await mongodb.db.accounts.find_one(
+                {"user_id": user_id, "name": account_name}
+            )
+            if not account:
+                return None
+            account_id = str(account.get("_id", ""))
+            proxy = await proxy_manager.get_account_proxy(account_id)
+            if not proxy:
+                return None
+
+            proxy = DataEncryption.decrypt_account_data(proxy)
+            ptype = (proxy.get("type") or "socks5").lower()
+            server = proxy.get("server", "")
+            port = proxy.get("port", 1080)
+            username = proxy.get("username") or proxy.get("user") or ""
+            password = proxy.get("password") or ""
+
+            # Peak.fo accepts http, https, socks4, socks5, socks5h
+            scheme = "socks5" if "socks" in ptype else "http"
+            if username and password:
+                return f"{scheme}://{username}:{password}@{server}:{port}"
+            return f"{scheme}://{server}:{port}"
+        except Exception as e:
+            logger.warning("Could not build proxy URL for %s: %s", account_name, e)
+            return None
+
+    async def _solve_captcha_with_peak(self, user_id: int, captcha_url: str, account_name: str = "") -> Optional[str]:
         """
         Solve the telegram.org/captcha Turnstile widget via Peak.fo and
         submit the token back to Telegram's server.
@@ -795,18 +861,31 @@ Generate 4 diverse examples:"""
             import httpx
             from peak import AsyncPeak
 
+            # Use the account's proxy so Peak solves from the same IP that
+            # Telegram associates with the captcha session.
+            proxy_url = await self._get_account_proxy_url(user_id, account_name)
+            if proxy_url:
+                logger.info("Peak: using account proxy %s", proxy_url.split("@")[-1])
+            else:
+                logger.info("Peak: no proxy configured — solving proxyless")
+
+            # Use the account's actual device UA so the browser fingerprint
+            # matches what Telegram has on record for this session.
+            user_agent = await self._get_account_ua(user_id, account_name)
+            logger.info("Peak: UA=%s", user_agent)
+
             headers = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/136.0.0.0 Safari/537.36"
-                ),
+                "User-Agent": user_agent,
                 "Accept-Language": "en-US,en;q=0.9",
             }
 
+            # Build httpx proxy kwarg (same proxy for GET and POST)
+            httpx_proxies = {"all://": proxy_url} if proxy_url else None
+
             # 1. Fetch the captcha page to extract sitekey + any hidden fields
             async with httpx.AsyncClient(
-                timeout=30, follow_redirects=True, headers=headers
+                timeout=30, follow_redirects=True, headers=headers,
+                proxies=httpx_proxies,
             ) as http:
                 resp = await http.get(captcha_url)
                 html = resp.text
@@ -841,9 +920,12 @@ Generate 4 diverse examples:"""
                 from urllib.parse import urljoin
                 form_action = urljoin(final_url, form_action)
 
-            # 3. Solve via Peak.fo
+            # 3. Solve via Peak.fo — pass proxy so their worker uses the same IP
             async with AsyncPeak(key, timeout=90, retries=1) as peak:
-                result = await peak.solve_turnstile(final_url, sitekey)
+                result = await peak.solve_turnstile(
+                    final_url, sitekey,
+                    proxy=proxy_url,  # None → proxyless (TurnstileTaskProxyLess)
+                )
 
             token = (
                 result.get("token") if isinstance(result, dict)
@@ -853,18 +935,16 @@ Generate 4 diverse examples:"""
                 logger.warning("Peak: solve returned no token: %s", result)
                 return None
 
-            logger.info("Peak: Turnstile token obtained, submitting to %s", form_action)
+            logger.info("Peak: token obtained, POSTing to %s", form_action)
 
-            # 4. POST the token back — this is what the page's JS callback does
+            # 4. POST the token back through the same proxy — same IP as the solve
             hidden_fields["cf-turnstile-response"] = token
             async with httpx.AsyncClient(
-                timeout=30, follow_redirects=True, headers=headers
+                timeout=30, follow_redirects=True, headers=headers,
+                proxies=httpx_proxies,
             ) as http:
                 post_resp = await http.post(form_action, data=hidden_fields)
-                logger.info(
-                    "Peak: POST %s → %s", form_action, post_resp.status_code
-                )
-                # Any 2xx or redirect means Telegram accepted it
+                logger.info("Peak: POST %s → %s", form_action, post_resp.status_code)
                 if post_resp.status_code < 400:
                     return token
 
@@ -940,7 +1020,7 @@ Generate 4 diverse examples:"""
                     f"🔗 URL: `{captcha_url}`\n"
                     f"⏳ Contacting Peak.fo — usually 10–30 seconds.",
                 )
-                token = await self._solve_captcha_with_peak(user_id, captcha_url)
+                token = await self._solve_captcha_with_peak(user_id, captcha_url, account_name)
                 if token:
                     state["state"] = "captcha_solved"
                     state["captcha_token"] = token
