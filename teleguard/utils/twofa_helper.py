@@ -35,8 +35,15 @@ class TwoFAHelper:
             if not mongodb.db:
                 return None
             account = await TwoFAHelper._find_by_phone(user_id, phone)
-            if account and account.get("twofa_password"):
-                return decrypt_string(account["twofa_password"])
+            if not account:
+                return None
+            # Support both storage forms:
+            #   twofa_password     — Fernet-encrypted string (current path)
+            #   twofa_password_enc — legacy path where encrypt_account_data
+            #                        renamed the field with _enc suffix
+            raw = account.get("twofa_password") or account.get("twofa_password_enc")
+            if raw:
+                return decrypt_string(raw)
             return None
         except Exception as e:
             logger.debug(f"No stored 2FA password found: {e}")

@@ -2275,8 +2275,13 @@ class SessionLoginHandler:
         except Exception as e:
             logger.error(f"Failed to send login notification: {e}")
 
-    async def _fetch_otp_from_telegram(self, user_id, target_phone):
-        """Fetch OTP code from Telegram (777000) using existing accounts"""
+    async def _fetch_otp_from_telegram(self, user_id, target_phone, max_age: int = 60):
+        """Fetch OTP code from Telegram (777000) using existing accounts.
+
+        max_age: how old (seconds) the OTP message may be. Callers increase
+                 this on each retry so the window grows rather than missing
+                 messages that arrived slightly before the last check.
+        """
         try:
             if user_id not in self.user_clients:
                 logger.warning(f"No clients found for user {user_id}")
@@ -2312,9 +2317,7 @@ class SessionLoginHandler:
                         msg_age = 0
                         if hasattr(msg, "date"):
                             msg_age = current_time - msg.date.timestamp()
-                            # For fresh OTP, check very recent messages first (30
-                            # seconds)
-                            if msg_age > 30:
+                            if msg_age > max_age:
                                 continue
 
                         message_text = msg.message.lower()
@@ -2701,7 +2704,7 @@ class SessionLoginHandler:
         await event.edit(f"⏳ Creating session for {phone}...\\n\\n2️⃣ Waiting for OTP from Telegram...")
         for attempt in range(15):
             await event.edit(f"⏳ Creating session for {phone}...\\n\\n2️⃣ Waiting for fresh OTP (attempt {attempt + 1}/15)...")
-            otp_code = await self._fetch_otp_from_telegram(user_id, phone)
+            otp_code = await self._fetch_otp_from_telegram(user_id, phone, max_age=60 + attempt * 5)
             if otp_code:
                 logger.info("Fresh OTP fetched on attempt %s", attempt + 1)
                 return otp_code
