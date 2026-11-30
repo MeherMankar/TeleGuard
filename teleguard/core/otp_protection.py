@@ -60,6 +60,7 @@ class OtpBypassContext:
         self._reason = reason
         self._original_states: dict = {}   # {str(account_id): bool}
         self._entered = False
+        self._previous_pending = None      # pending_actions entry displaced by us
 
     async def __aenter__(self):
         from ..core.mongo_database import mongodb
@@ -99,15 +100,16 @@ class OtpBypassContext:
                 upsert=True,
             )
 
-            # 3. Mark pending_actions so _has_active_otp_auth_flow returns True
+            # 3. Mark pending_actions so _has_active_otp_auth_flow returns True.
+            # Always set it — overwrite any existing entry and save the original
+            # so __aexit__ can restore it.
             pending = getattr(self._bot_manager, "pending_actions", {})
-            # Only set if not already in a user-initiated auth flow
-            if self._user_id not in pending:
-                pending[self._user_id] = {
-                    "action": "session_creation",
-                    "phone": self._phone,
-                    "_bypass_ctx": True,  # marker so __aexit__ knows to remove it
-                }
+            self._previous_pending = pending.get(self._user_id)
+            pending[self._user_id] = {
+                "action": "session_creation",
+                "phone": self._phone,
+                "_bypass_ctx": True,  # marker so __aexit__ knows to remove it
+            }
 
             self._entered = True
             logger.debug(
@@ -157,12 +159,16 @@ class OtpBypassContext:
                 self._phone, e,
             )
 
-        # 3. Remove the pending_actions entry if we set it
+        # 3. Remove or restore the pending_actions entry we set
         try:
             pending = getattr(self._bot_manager, "pending_actions", {})
             entry = pending.get(self._user_id)
             if isinstance(entry, dict) and entry.get("_bypass_ctx"):
-                pending.pop(self._user_id, None)
+                prev = getattr(self, "_previous_pending", None)
+                if prev is not None:
+                    pending[self._user_id] = prev
+                else:
+                    pending.pop(self._user_id, None)
         except Exception:
             pass
 
