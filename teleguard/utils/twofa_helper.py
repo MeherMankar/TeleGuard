@@ -23,10 +23,35 @@ class TwoFAHelper:
 
     @staticmethod
     async def _find_by_phone(user_id: int, phone: str):
-        """Find account doc by user_id + phone."""
-        return await mongodb.db.accounts.find_one(
+        """Find account doc by user_id + phone.
+
+        Tries the plain phone field first (current schema), then falls back
+        to a full scan for legacy documents where phone was stored encrypted
+        as phone_enc.
+        """
+        # Current schema: phone stored plain
+        account = await mongodb.db.accounts.find_one(
             {"user_id": user_id, "phone": phone}
         )
+        if account:
+            return account
+
+        # Normalise: try without/with leading +
+        alt_phone = phone.lstrip("+") if phone.startswith("+") else f"+{phone}"
+        account = await mongodb.db.accounts.find_one(
+            {"user_id": user_id, "phone": alt_phone}
+        )
+        if account:
+            return account
+
+        # Legacy schema: phone stored as phone_enc — scan and decrypt
+        from ..utils.crypto_utils import DataEncryption
+        async for doc in mongodb.db.accounts.find({"user_id": user_id}):
+            decrypted = DataEncryption.decrypt_account_data(doc)
+            doc_phone = decrypted.get("phone", "")
+            if doc_phone in (phone, alt_phone):
+                return doc  # return raw doc; callers decrypt as needed
+        return None
 
     @staticmethod
     async def get_stored_password(user_id: int, phone: str) -> Optional[str]:

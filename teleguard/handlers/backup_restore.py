@@ -340,10 +340,12 @@ class BackupRestore:
                         # Ask the user interactively for the password
                         password = await self._ask_2fa_password(user_id, phone, account_name, error)
                         if password:
-                            # Store it and try again
+                            # Store it for future use, then sign in with it directly
+                            # (don't re-fetch from DB — avoids any lookup race)
                             await twofa_helper.store_password(user_id, phone, password)
                             success2, session_str2, error2 = await twofa_helper.try_sign_in_with_2fa(
-                                client, user_id, phone
+                                client, user_id, phone,
+                                stored_password=password,  # pass directly
                             )
                             if success2:
                                 return session_str2, None
