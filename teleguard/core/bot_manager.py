@@ -614,7 +614,7 @@ class BotManager:
         # Wait for full startup so message_handlers is initialized before we
         # might need to send the user a 2FA prompt.
         for _ in range(30):
-            if self._startup_complete and "message_handlers" in self.components:
+            if self._startup_complete and "message_handlers" in self.component_manager.components:
                 break
             await asyncio.sleep(1)
 
@@ -624,7 +624,7 @@ class BotManager:
                 self, user_id, account_id, phone, name
             )
             if result == "NEEDS_2FA":
-                mh = self.components.get("message_handlers")
+                mh = self.component_manager.components.get("message_handlers")
                 if mh is not None:
                     await mh._create_vault_session(user_id, account_id, phone, name)
                 else:
