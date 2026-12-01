@@ -611,19 +611,25 @@ class BotManager:
         no password is stored, delegate to message_handlers._create_vault_session
         which sends the user an interactive 2FA prompt.
         """
+        # Wait for full startup so message_handlers is initialized before we
+        # might need to send the user a 2FA prompt.
+        for _ in range(30):
+            if self._startup_complete and "message_handlers" in self.components:
+                break
+            await asyncio.sleep(1)
+
         try:
             from ..utils.session_vault import session_vault
             result = await session_vault.create_and_store(
                 self, user_id, account_id, phone, name
             )
             if result == "NEEDS_2FA":
-                # Route to message_handlers so the user gets an interactive prompt
-                mh = getattr(self, "message_handlers", None)
+                mh = self.components.get("message_handlers")
                 if mh is not None:
                     await mh._create_vault_session(user_id, account_id, phone, name)
                 else:
                     logger.warning(
-                        "Vault needs 2FA for %s but message_handlers not available yet",
+                        "Vault needs 2FA for %s but message_handlers not available",
                         phone,
                     )
             elif result:
