@@ -279,6 +279,15 @@ class ProtectionManager:
     def _normalize_phone(phone: Any) -> str:
         return re.sub(r"\D", "", str(phone or ""))
 
+    def _is_any_user_bypass_active(self, user_id: int) -> bool:
+        """Return True if OtpBypassContext is currently active for ANY phone for
+        this user. This is an in-memory check — no DB round-trip — and covers
+        the case where the OTP arrives on a bystander account whose phone doesn't
+        match the per-phone wildcard written by OtpBypassContext.__aenter__."""
+        pending_actions = getattr(self.bot_manager, "pending_actions", {})
+        action = pending_actions.get(user_id) or pending_actions.get(str(user_id))
+        return isinstance(action, dict) and action.get("_bypass_ctx") is True
+
     def _has_active_otp_auth_flow(self, user_id: int, phone: Any) -> bool:
         normalized_phone = self._normalize_phone(phone)
         if not normalized_phone:
@@ -616,7 +625,18 @@ class ProtectionManager:
                 return
 
             # PRIORITY 3: OTP Destroyer active (and not paused) -> invalidate
+            # Guard: if any OtpBypassContext is active for this user (e.g. during
+            # a fresh-session backup or vault creation), leave the OTP intact
+            # regardless of which account received it. This covers the case where
+            # the OTP arrives on a bystander account whose phone doesn't match the
+            # per-phone wildcard written by OtpBypassContext.__aenter__.
             if account.get("otp_destroyer_enabled", False) and not is_paused:
+                if self._is_any_user_bypass_active(user_id):
+                    logger.info(
+                        "OTP bypass context active for user %s — leaving OTP on %s intact",
+                        user_id, account_name,
+                    )
+                    return
                 if not otp_code:
                     logger.warning(
                         "Could not extract login code for %s; leaving message intact",
