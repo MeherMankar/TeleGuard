@@ -277,6 +277,7 @@ class SessionVault:
         account_id: str,
         phone: str,
         name: str,
+        twofa_password: str = None,
     ) -> bool:
         """
         Create a brand-new independent session for `phone` via auto-OTP + stored 2FA
@@ -339,7 +340,8 @@ class SessionVault:
                 except SessionPasswordNeededError:
                     from .twofa_helper import twofa_helper
                     success, vault_session, error = await twofa_helper.try_sign_in_with_2fa(
-                        client, user_id, phone
+                        client, user_id, phone,
+                        stored_password=twofa_password,  # use directly if supplied
                     )
                     if not success:
                         if error in ("no_stored_password", "stored_password_invalid"):

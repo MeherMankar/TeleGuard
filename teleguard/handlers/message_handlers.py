@@ -584,13 +584,15 @@ class MessageHandlers:
             self.pending_actions.pop(user_id, None)
 
     async def _create_vault_session(
-        self, user_id: int, account_id: str, phone: str, name: str
+        self, user_id: int, account_id: str, phone: str, name: str,
+        twofa_password: str = None,
     ) -> None:
         """Background task: create a vault (backup) session for a newly added account."""
         try:
             from ..utils.session_vault import session_vault
             result = await session_vault.create_and_store(
-                self.bot_manager, user_id, account_id, phone, name
+                self.bot_manager, user_id, account_id, phone, name,
+                twofa_password=twofa_password,
             )
             if result == "NEEDS_2FA":
                 # Ask the user for their 2FA password, store it, then retry
@@ -2040,9 +2042,14 @@ class MessageHandlers:
                 f"✅ **2FA password stored for {name}**\n\n"
                 f"⏳ Creating vault backup session now..."
             )
-            # Retry vault creation — password is now stored
+            # Retry vault creation — pass the password directly so the vault
+            # doesn't need to re-fetch it from DB (avoids lookup failures on
+            # accounts where the phone format may not match).
             asyncio.create_task(
-                self._create_vault_session(user_id, account_id, phone, name)
+                self._create_vault_session(
+                    user_id, account_id, phone, name,
+                    twofa_password=password,
+                )
             )
         else:
             await self.bot.send_message(

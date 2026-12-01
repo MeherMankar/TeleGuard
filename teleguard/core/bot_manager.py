@@ -587,8 +587,7 @@ class BotManager:
                     account_id_str = str(account_doc["_id"])
                     if not await session_vault.exists_mongo(user_id, account_id_str):
                         asyncio.create_task(
-                            session_vault.create_and_store(
-                                self,
+                            self._create_vault_with_prompt(
                                 user_id,
                                 account_id_str,
                                 account_doc.get("phone", ""),
@@ -599,6 +598,43 @@ class BotManager:
                 logger.debug(
                     "Could not schedule vault check for %s: %s", account_name, vault_err
                 )
+
+    async def _create_vault_with_prompt(
+        self,
+        user_id: int,
+        account_id: str,
+        phone: str,
+        name: str,
+    ) -> None:
+        """
+        Create a vault session in the background.  If the account has 2FA and
+        no password is stored, delegate to message_handlers._create_vault_session
+        which sends the user an interactive 2FA prompt.
+        """
+        try:
+            from ..utils.session_vault import session_vault
+            result = await session_vault.create_and_store(
+                self, user_id, account_id, phone, name
+            )
+            if result == "NEEDS_2FA":
+                # Route to message_handlers so the user gets an interactive prompt
+                mh = getattr(self, "message_handlers", None)
+                if mh is not None:
+                    await mh._create_vault_session(user_id, account_id, phone, name)
+                else:
+                    logger.warning(
+                        "Vault needs 2FA for %s but message_handlers not available yet",
+                        phone,
+                    )
+            elif result:
+                logger.info("Vault session created for %s (%s)", name, phone)
+            else:
+                logger.debug(
+                    "Vault session creation returned False for %s — will retry at next startup",
+                    phone,
+                )
+        except Exception as e:
+            logger.debug("Could not create vault session for %s: %s", phone, e)
 
     async def _start_user_client(
         self,
@@ -2484,7 +2520,7 @@ class BotManager:
 
         # 5. Schedule new vault session creation so the vault is never empty
         asyncio.create_task(
-            session_vault.create_and_store(self, user_id, account_id, phone, account_name)
+            self._create_vault_with_prompt(user_id, account_id, phone, account_name)
         )
         logger.info(
             "Account %s restored from vault for user %s; new vault scheduled",
