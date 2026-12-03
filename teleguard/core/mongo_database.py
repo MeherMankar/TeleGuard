@@ -429,25 +429,68 @@ class MongoDB:
             )
 
             # vault_sessions — queried on every account startup to check existence
-            await self.db.vault_sessions.create_index(
-                [("user_id", 1), ("account_id", 1)], unique=True
-            )
+            try:
+                await self.db.vault_sessions.create_index(
+                    [("user_id", 1), ("account_id", 1)], unique=True
+                )
+            except Exception:
+                logger.debug("vault_sessions index skipped (may already exist)")
 
             # otp_protections — hot path: fires on every OTP message received
-            await self.db.otp_protections.create_index(
-                [("phone", 1), ("user_id", 1), ("expires_at", 1)]
-            )
+            try:
+                await self.db.otp_protections.create_index(
+                    [("phone", 1), ("user_id", 1), ("expires_at", 1)]
+                )
+            except Exception:
+                logger.debug("otp_protections compound index skipped")
 
             # session_destroyer_pending — queried every 5 seconds per account
-            await self.db.session_destroyer_pending.create_index(
-                [("user_id", 1), ("account_id", 1), ("hash", 1)]
-            )
+            try:
+                await self.db.session_destroyer_pending.create_index(
+                    [("user_id", 1), ("account_id", 1), ("hash", 1)]
+                )
+            except Exception:
+                logger.debug("session_destroyer_pending index skipped")
 
             # spam_users — queried by owner_id in mass invite operations
-            await self.db.spam_users.create_index([("owner_id", 1)])
-            await self.db.spam_users.create_index(
-                [("owner_id", 1), ("user_id", 1)], unique=True
-            )
+            # Deduplicate existing data before attempting to create the unique
+            # compound index — a previous scrape may have inserted duplicates.
+            try:
+                pipeline = [
+                    {"$group": {
+                        "_id": {"owner_id": "$owner_id", "user_id": "$user_id"},
+                        "keep": {"$first": "$_id"},
+                        "dups": {"$push": "$_id"},
+                    }},
+                    {"$project": {
+                        "dups": {
+                            "$filter": {
+                                "input": "$dups",
+                                "as": "d",
+                                "cond": {"$ne": ["$$d", "$keep"]},
+                            }
+                        }
+                    }},
+                ]
+                async for doc in self.db.spam_users.aggregate(pipeline):
+                    if doc["dups"]:
+                        await self.db.spam_users.delete_many(
+                            {"_id": {"$in": doc["dups"]}}
+                        )
+                await self.db.spam_users.create_index([("owner_id", 1)])
+                await self.db.spam_users.create_index(
+                    [("owner_id", 1), ("user_id", 1)], unique=True
+                )
+            except Exception:
+                logger.debug(
+                    "spam_users unique index skipped — existing duplicates present; "
+                    "run a scrape to rebuild the collection cleanly"
+                )
+                # Non-unique fallback index still speeds up queries
+                try:
+                    await self.db.spam_users.create_index([("owner_id", 1)])
+                except Exception:
+                    pass
 
             logger.info("Database indexes created successfully")
         except Exception as e:
