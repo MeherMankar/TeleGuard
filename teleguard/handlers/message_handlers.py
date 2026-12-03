@@ -621,6 +621,8 @@ class MessageHandlers:
                     "Vault session creation returned False for %s — will retry at next startup",
                     phone,
                 )
+        except asyncio.CancelledError:
+            pass  # bot shutting down — exit cleanly
         except Exception:
             logger.warning(
                 "Could not create vault session for %s — will retry at next startup",

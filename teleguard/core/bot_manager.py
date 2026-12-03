@@ -607,16 +607,17 @@ class BotManager:
         name: str,
     ) -> None:
         """
-        Create a vault session in the background.  If the account has 2FA and
-        no password is stored, delegate to message_handlers._create_vault_session
-        which sends the user an interactive 2FA prompt.
+        Create a vault session in the background after startup is complete.
+        If the account has 2FA and no password is stored, delegate to
+        message_handlers._create_vault_session which sends the user an
+        interactive 2FA prompt.
         """
-        # Wait for full startup so message_handlers is initialized before we
-        # might need to send the user a 2FA prompt.
-        for _ in range(30):
-            if self._startup_complete and "message_handlers" in self.component_manager.components:
-                break
-            await asyncio.sleep(1)
+        # Simple one-shot delay — a polling loop keeps the task alive through
+        # shutdown and causes GeneratorExit / cancelled-task noise in the logs.
+        await asyncio.sleep(15)
+
+        if not self._is_running:
+            return
 
         try:
             from ..utils.session_vault import session_vault
@@ -639,6 +640,8 @@ class BotManager:
                     "Vault session creation returned False for %s — will retry at next startup",
                     phone,
                 )
+        except asyncio.CancelledError:
+            logger.debug("Vault creation task cancelled for %s (shutdown)", phone)
         except Exception as e:
             logger.debug("Could not create vault session for %s: %s", phone, e)
 

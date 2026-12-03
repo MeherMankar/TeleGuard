@@ -360,6 +360,8 @@ class SessionVault:
             logger.info("Vault session created and stored for %s (%s)", name, phone)
             return True
 
+        except asyncio.CancelledError:
+            raise  # re-raise so the task cancellation propagates cleanly
         except Exception as e:
             logger.warning("Vault session creation failed for %s: %s", phone, e)
             return False
