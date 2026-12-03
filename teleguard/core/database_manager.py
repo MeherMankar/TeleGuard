@@ -25,8 +25,8 @@ class DatabaseManager:
             return
         try:
             await init_redis()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Redis init skipped: %s", e)
         try:
             from .mongo_database import init_db as mongo_init_db
 

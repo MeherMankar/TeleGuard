@@ -315,9 +315,15 @@ class BackupRestore:
                     await asyncio.sleep(2)
 
                 if not otp_code:
-                    otp_code = await self._fetch_otp_after(
-                        session_login, user_id, phone, otp_request_time, window=300
-                    )
+                    # Wider window fallback — retry a few times in case the OTP
+                    # arrived just after the tight-window loop finished.
+                    for _ in range(3):
+                        otp_code = await self._fetch_otp_after(
+                            session_login, user_id, phone, otp_request_time, window=300
+                        )
+                        if otp_code:
+                            break
+                        await asyncio.sleep(5)
 
                 if not otp_code:
                     logger.warning("Could not auto-fetch OTP for %s", phone)

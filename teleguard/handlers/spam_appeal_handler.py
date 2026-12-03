@@ -970,32 +970,45 @@ Generate 4 diverse examples:"""
             if not client:
                 return None
 
+            # Record the most recent message ID before sending /start so we
+            # only look at replies that arrive after our request — not stale
+            # messages from the original appeal flow.
+            baseline_id = 0
+            try:
+                async for msg in client.iter_messages("spambot", limit=1):
+                    baseline_id = msg.id
+            except Exception:
+                pass
+
             await client.send_message("spambot", "/start")
-            # Give @spambot a moment to reply
-            await asyncio.sleep(6)
+            # Give @spambot up to 10 seconds to reply, checking every 2s
+            for _ in range(5):
+                await asyncio.sleep(2)
+                found = False
+                async for message in client.iter_messages(
+                    "spambot", limit=5, min_id=baseline_id
+                ):
+                    text = (message.text or "").lower()
+                    if any(k in text for k in (
+                        "no limits", "good news", "already submitted",
+                        "supervisors will check", "complaint has been registered",
+                    )):
+                        logger.info("Peak verify: appeal confirmed for %s", account_name)
+                        return True
+                    if any(k in text for k in (
+                        "telegram.org/captcha", "verify you are a human",
+                        "sorry that you had to contact",
+                    )):
+                        logger.info("Peak verify: captcha still present for %s", account_name)
+                        return False
+                    if "limited until" in text or "automatically released" in text:
+                        logger.info("Peak verify: time-based restriction for %s", account_name)
+                        return True
+                    found = True  # got a message but didn't match — keep waiting
+                if not found:
+                    continue  # no new message yet, keep polling
 
-            async for message in client.iter_messages("spambot", limit=3):
-                text = (message.text or "").lower()
-                # Appeal submitted / no restrictions
-                if any(k in text for k in (
-                    "no limits", "good news", "already submitted",
-                    "supervisors will check", "complaint has been registered",
-                )):
-                    logger.info("Peak verify: appeal confirmed for %s", account_name)
-                    return True
-                # Still being asked for captcha / restriction still active
-                if any(k in text for k in (
-                    "telegram.org/captcha", "verify you are a human",
-                    "sorry that you had to contact",
-                )):
-                    logger.info("Peak verify: captcha still present for %s", account_name)
-                    return False
-                # Time-based restriction — appeal went through but needs waiting
-                if "limited until" in text or "automatically released" in text:
-                    logger.info("Peak verify: time-based restriction for %s", account_name)
-                    return True
-
-            return None  # No matching message found
+            return None  # could not determine within 10s
 
         except Exception as e:
             logger.warning("Appeal verify failed for %s: %s", account_name, e)

@@ -732,8 +732,8 @@ class AccountCleaner:
                                         "type": "supergroup",
                                     }
                                 )
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("Dialog permissions check failed for %s: %s", dialog.name, e)
 
                 if cleanup_settings.get("owned_channels", False):
                     try:
@@ -747,8 +747,8 @@ class AccountCleaner:
                                 preview["owned_channels"].append(
                                     {"name": dialog.name, "id": dialog.entity.id}
                                 )
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("Channel permissions check failed for %s: %s", dialog.name, e)
 
             # Get contacts count if needed
             if cleanup_settings.get("contacts", False):

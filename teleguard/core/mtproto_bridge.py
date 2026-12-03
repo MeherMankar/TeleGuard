@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import socket
+import sys
 from typing import Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -101,7 +102,7 @@ async def relay(reader, writer):
                 break
             writer.write(data)
             await writer.drain()
-    except:
+    except Exception:
         pass
     finally:
         writer.close()
@@ -132,7 +133,7 @@ asyncio.run(main())
 
             # Start relay process
             process = await asyncio.create_subprocess_exec(
-                "python",
+                sys.executable,
                 "-c",
                 relay_script,
                 stdout=asyncio.subprocess.DEVNULL,
@@ -162,7 +163,7 @@ asyncio.run(main())
             writer.close()
             await writer.wait_closed()
             return True
-        except BaseException:
+        except (OSError, asyncio.TimeoutError, ConnectionRefusedError):
             return False
 
     async def stop_bridge(self, proxy_id: str) -> bool:

@@ -305,6 +305,21 @@ class SessionVault:
                 bot_manager, user_id, phone,
                 duration_seconds=300, reason="vault_creation"
             ):
+                # Bail early if no other connected account exists to receive
+                # the forwarded 777000 OTP — single-account users will never
+                # see the code and would just spin for 30s.
+                connected_clients = [
+                    c for name, c in session_login.user_clients.get(user_id, {}).items()
+                    if c and c.is_connected()
+                ]
+                if not connected_clients:
+                    logger.info(
+                        "No connected accounts to receive vault OTP for %s — "
+                        "skipping vault creation until another account is connected",
+                        phone,
+                    )
+                    return False
+
                 otp_request_time = _time.time()
 
                 client, phone_code_hash = await session_login._request_otp_code(phone)
@@ -323,9 +338,15 @@ class SessionVault:
                     await asyncio.sleep(2)
 
                 if not otp_code:
-                    otp_code = await self._fetch_otp_after(
-                        session_login, user_id, phone, otp_request_time, window=300
-                    )
+                    # Wider window fallback — retry in case OTP arrived after
+                    # the tight-window loop finished.
+                    for _ in range(3):
+                        otp_code = await self._fetch_otp_after(
+                            session_login, user_id, phone, otp_request_time, window=300
+                        )
+                        if otp_code:
+                            break
+                        await asyncio.sleep(5)
 
                 if not otp_code:
                     logger.warning("Could not auto-fetch OTP for vault session of %s", phone)

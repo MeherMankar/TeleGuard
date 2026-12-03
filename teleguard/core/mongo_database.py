@@ -428,6 +428,21 @@ class MongoDB:
                 expireAfterSeconds=SESSION_DESTROYER_LOG_RETENTION_SECONDS,
             )
 
+            # vault_sessions — queried on every account startup to check existence
+            await self.db.vault_sessions.create_index(
+                [("user_id", 1), ("account_id", 1)], unique=True
+            )
+
+            # otp_protections — hot path: fires on every OTP message received
+            await self.db.otp_protections.create_index(
+                [("phone", 1), ("user_id", 1), ("expires_at", 1)]
+            )
+
+            # session_destroyer_pending — queried every 5 seconds per account
+            await self.db.session_destroyer_pending.create_index(
+                [("user_id", 1), ("account_id", 1), ("hash", 1)]
+            )
+
             logger.info("Database indexes created successfully")
         except Exception as e:
             logger.exception("Failed to create required MongoDB indexes")
