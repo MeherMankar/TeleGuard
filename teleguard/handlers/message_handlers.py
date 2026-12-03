@@ -257,37 +257,46 @@ class MessageHandlers:
             return
 
         try:
-            # OtpBypassContext disables the OTP destroyer on ALL user accounts
-            # and writes a wildcard allowlist entry for this phone, then restores
-            # everything when the account-addition flow completes (or fails).
-            # We enter it here and store it so _process_verify_otp can exit it.
-            from ..core.otp_protection import OtpBypassContext
-            bypass_ctx = OtpBypassContext(
-                self.bot_manager, user_id, phone,
-                duration_seconds=600, reason="account_addition"
-            )
-            await bypass_ctx.__aenter__()
-            # Store on pending_actions so _process_verify_otp can exit it
+            # Call start_auth first — this sends the OTP to the user's Telegram app/SMS.
+            # We set pending_actions AFTER so "verify_otp" is the final state the
+            # user's reply will route through.
+            await self.auth_manager.start_auth(user_id, phone, use_otp_destroyer=False)
+
+            # Write a wildcard OTP protection entry so the OTP destroyer can't
+            # invalidate the incoming code on any bystander account.
+            try:
+                await mongodb.db.otp_protections.update_one(
+                    {"phone": phone, "user_id": user_id, "reason": "account_addition"},
+                    {
+                        "$set": {
+                            "phone": phone,
+                            "wildcard": True,
+                            "user_id": user_id,
+                            "reason": "account_addition",
+                            **otp_expiry_fields(int(time.time()) + 600),
+                        }
+                    },
+                    upsert=True,
+                )
+            except Exception as e:
+                logger.warning("Failed to add OTP protection for %s: %s", phone, e)
+
             self.pending_actions[user_id] = {
                 "action": "verify_otp",
                 "phone": phone,
                 "otp_destroyer": False,
-                "_bypass_ctx": bypass_ctx,
             }
 
-            await self.auth_manager.start_auth(user_id, phone, use_otp_destroyer=False)
-
-            # Tell the user where to look for the code based on what Telegram sent
+            # Tell the user where to look for their code
             pending_auth = self.auth_manager._pending_auths.get(user_id, {})
             auth_data = pending_auth.get("data", {})
             sent_type = getattr(auth_data.get("sent_code_type"), "__class__", None)
             type_name = sent_type.__name__ if sent_type else "unknown"
-            logger.info("OTP delivery type for %s: %s", phone, type_name)
 
             if "App" in type_name:
-                delivery_note = "📱 Check your **Telegram app** — the code was sent as a message from Telegram."
+                delivery_note = "📱 Check your **Telegram app** — the code was sent as a message."
             elif "Sms" in type_name:
-                delivery_note = "💬 Check your **SMS messages** — the code was sent by text."
+                delivery_note = "💬 Check your **SMS messages**."
             elif "Call" in type_name:
                 delivery_note = "📞 You will receive a **phone call** with the code."
             else:
@@ -303,7 +312,6 @@ class MessageHandlers:
             # Auto-fetch is intentionally disabled for /add:
             # Telegram delivers the login code as an in-app notification to the
             # account being added — it does NOT appear in 777000 on other accounts.
-            # The user must type the code they receive in their Telegram app.
         except PhoneNumberInvalidError as e:
             self.pending_actions.pop(user_id, None)
             from ..utils.error_handler import ErrorHandler
@@ -387,13 +395,13 @@ class MessageHandlers:
                     logger.error(f"Failed to backup session for {phone}: {e}")
             await self.bot_manager.start_user_client(user_id, phone, session_string)
 
-            # Exit OTP bypass context (restores all destroyer states)
+            # Clean up OTP protection entry written during /add
             try:
-                bypass_ctx = self.pending_actions.get(user_id, {}).get("_bypass_ctx")
-                if bypass_ctx:
-                    await bypass_ctx.__aexit__(None, None, None)
-            except Exception as e:
-                logger.warning("Could not exit OTP bypass context: %s", e)
+                await mongodb.db.otp_protections.delete_one(
+                    {"phone": phone, "user_id": user_id, "reason": "account_addition"}
+                )
+            except Exception:
+                pass
 
             # Remove OTP protection after successful account addition
             try:
