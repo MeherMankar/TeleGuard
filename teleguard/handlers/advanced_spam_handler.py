@@ -340,7 +340,10 @@ class AdvancedSpamHandler:
             await event.edit(
                 f"📤 **Mass Inviter - Specific Group**\n\n"
                 f"Account: `{phone}`\n\n"
-                f"Send target group username/link:"
+                f"Send target group:\n"
+                f"• Username: `@groupname`\n"
+                f"• Link: `https://t.me/groupname`\n"
+                f"• Group ID: `-100123456789`"
             )
 
         @self.bot.on(events.CallbackQuery(pattern=rb"mi_all:(.+)"))
@@ -389,7 +392,10 @@ class AdvancedSpamHandler:
             await event.edit(
                 f"📇 **Contact Scraper Setup**\n\n"
                 f"Account: `{phone}`\n\n"
-                f"Send group username/link to scrape:"
+                f"Send the group to scrape — any of:\n"
+                f"• Username: `@groupname`\n"
+                f"• Link: `https://t.me/groupname`\n"
+                f"• Group ID: `-100123456789`"
             )
 
         @self.bot.on(events.CallbackQuery(pattern=b"cs_all_groups"))
@@ -513,7 +519,10 @@ class AdvancedSpamHandler:
             await event.edit(
                 f"💣 **Forward Bomber - Specific Target**\n\n"
                 f"Account: `{phone}`\n\n"
-                f"Send source chat username/link:"
+                f"Send source chat:\n"
+                f"• Username: `@chatname`\n"
+                f"• Link: `https://t.me/chatname`\n"
+                f"• Chat ID: `-100123456789`"
             )
 
         @self.bot.on(events.CallbackQuery(pattern=rb"fb_all:(.+)"))
@@ -530,7 +539,10 @@ class AdvancedSpamHandler:
             await event.edit(
                 f"💣 **Forward Bomber - All Groups**\n\n"
                 f"Account: `{phone}`\n\n"
-                f"Send source chat username/link:"
+                f"Send source chat:\n"
+                f"• Username: `@chatname`\n"
+                f"• Link: `https://t.me/chatname`\n"
+                f"• Chat ID: `-100123456789`"
             )
 
     def _register_message_flood_handlers(self):
@@ -587,7 +599,10 @@ class AdvancedSpamHandler:
             await event.edit(
                 f"🌊 **Message Flooder - Specific Group**\n\n"
                 f"Account: `{phone}`\n\n"
-                f"Send target group username/link:"
+                f"Send target group:\n"
+                f"• Username: `@groupname`\n"
+                f"• Link: `https://t.me/groupname`\n"
+                f"• Group ID: `-100123456789`"
             )
 
         @self.bot.on(events.CallbackQuery(pattern=rb"mf_all:(.+)"))
@@ -628,7 +643,10 @@ class AdvancedSpamHandler:
             await event.edit(
                 f"⚔️ **Raid Coordinator Setup**\n\n"
                 f"Using: {len(accounts)} accounts\n\n"
-                f"Send target group username/link:"
+                f"Send target group:\n"
+                f"• Username: `@groupname`\n"
+                f"• Link: `https://t.me/groupname`\n"
+                f"• Group ID: `-100123456789`"
             )
 
         # Stealth Raid
@@ -651,7 +669,10 @@ class AdvancedSpamHandler:
             await event.edit(
                 f"🥷 **Stealth Raid Setup**\n\n"
                 f"Using: {len(accounts)} accounts\n\n"
-                f"Send target group username/link:"
+                f"Send target group:\n"
+                f"• Username: `@groupname`\n"
+                f"• Link: `https://t.me/groupname`\n"
+                f"• Group ID: `-100123456789`"
             )
 
         # Multi-Target Raid
@@ -787,6 +808,7 @@ class AdvancedSpamHandler:
                 key_str = str(key).lstrip("+")
                 if phone_clean in key_str or key_str in phone_clean:
                     return user_dict[key]
+            logger.debug("_get_client: no connected client found for phone=%s user=%s", phone, user_id)
             return None
 
         # Fallback O(n) scan across all users
@@ -813,10 +835,14 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
-            group = await client.get_entity(target)
+            try:
+                group_ref = int(target)
+            except ValueError:
+                group_ref = target
+            group = await client.get_entity(group_ref)
             users = (
                 await mongodb.db.spam_users.find({"owner_id": user_id})
                 .limit(50)
@@ -864,10 +890,25 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
-            entity = await client.get_entity(group)
+            # Accept numeric group IDs (e.g. -100123456789 or 123456789)
+            entity_ref = group
+            try:
+                entity_ref = int(group)
+            except ValueError:
+                pass  # keep as string (username / t.me link)
+
+            try:
+                entity = await client.get_entity(entity_ref)
+            except Exception as e:
+                await msg.edit(
+                    f"❌ **Could not find group:** `{group}`\n\n"
+                    f"Make sure the account is a member of the group and the "
+                    f"username / ID is correct.\n\nError: {e}"
+                )
+                return
             contacts = []
 
             async for participant in client.iter_participants(entity, limit=5000):
@@ -927,7 +968,7 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
             dialogs = await client.get_dialogs()
@@ -995,7 +1036,7 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
             available = []
@@ -1056,7 +1097,7 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
             users = (
@@ -1071,7 +1112,9 @@ class AdvancedSpamHandler:
                     await client.forward_messages(user["user_id"], msg_id, source)
                     forwarded += 1
                     await asyncio.sleep(random.randint(2, 8))
-                except BaseException:
+                except FloodWaitError as e:
+                    await asyncio.sleep(min(e.seconds, 30))
+                except Exception:
                     pass
 
             await msg.edit(f"✅ Forward bombing completed!\n\nForwarded: {forwarded}")
@@ -1099,10 +1142,14 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
-            group = await client.get_entity(target)
+            try:
+                group_ref = int(target)
+            except ValueError:
+                group_ref = target
+            group = await client.get_entity(group_ref)
             sent = 0
 
             for i in range(50):
@@ -1110,7 +1157,9 @@ class AdvancedSpamHandler:
                     await client.send_message(group, random.choice(flood_msgs))
                     sent += 1
                     await asyncio.sleep(random.uniform(0.1, 0.5))
-                except (FloodWaitError, SlowModeWaitError, ChatWriteForbiddenError):
+                except FloodWaitError as e:
+                    await asyncio.sleep(min(e.seconds, 30))
+                except (SlowModeWaitError, ChatWriteForbiddenError):
                     break
 
             await msg.edit(f"✅ Message flood completed!\n\nSent: {sent}")
@@ -1126,6 +1175,8 @@ class AdvancedSpamHandler:
         user_id = event.sender_id
 
         msg = await event.reply(f"⚔️ Starting coordinated raid on {target}...")
+        raid_key = f"{user_id}:{target}"
+        self.active_raids[raid_key] = True
 
         try:
             accounts = await self._get_accounts(user_id)
@@ -1151,6 +1202,7 @@ class AdvancedSpamHandler:
         except Exception as e:
             await msg.edit(f"❌ Error: {e}")
         finally:
+            self.active_raids.pop(raid_key, None)
             await mongodb.db.temp_data.delete_one(
                 {"user_id": user_id, "type": "raid_coord"}
             )
@@ -1161,15 +1213,25 @@ class AdvancedSpamHandler:
         start = loop.time()
 
         try:
-            group = await client.get_entity(target)
+            try:
+                target_ref = int(target)
+            except ValueError:
+                target_ref = target
+            group = await client.get_entity(target_ref)
             while (loop.time() - start) < duration:
                 try:
                     await client.send_message(group, "⚔️ RAID ATTACK ⚔️")
                     sent += 1
                     await asyncio.sleep(0.2)
-                except BaseException:
+                except asyncio.CancelledError:
+                    raise  # let task cancellation propagate
+                except FloodWaitError as e:
+                    await asyncio.sleep(min(e.seconds, 30))
+                except Exception:
                     break
-        except BaseException:
+        except asyncio.CancelledError:
+            raise
+        except Exception:
             pass
 
         return sent
@@ -1249,7 +1311,11 @@ class AdvancedSpamHandler:
         ]
 
         try:
-            group = await client.get_entity(target)
+            try:
+                target_ref = int(target)
+            except ValueError:
+                target_ref = target
+            group = await client.get_entity(target_ref)
             for i in range(count):
                 try:
                     # Random typing indicator (50% chance)
@@ -1272,9 +1338,15 @@ class AdvancedSpamHandler:
                         delay += random.uniform(30, 120)
 
                     await asyncio.sleep(delay)
-                except BaseException:
+                except asyncio.CancelledError:
+                    raise
+                except FloodWaitError as e:
+                    await asyncio.sleep(min(e.seconds, 60))
+                except Exception:
                     break
-        except BaseException:
+        except asyncio.CancelledError:
+            raise
+        except Exception:
             pass
         return sent
 
@@ -1327,7 +1399,7 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
             # Get all dialogs (groups and channels)
@@ -1369,7 +1441,7 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
             dialogs = await client.get_dialogs()
@@ -1392,7 +1464,9 @@ class AdvancedSpamHandler:
                             )
                             total_invited += 1
                             await asyncio.sleep(random.randint(5, 15))
-                        except BaseException:
+                        except FloodWaitError as e:
+                            await asyncio.sleep(min(e.seconds, 60))
+                        except Exception:
                             total_failed += 1
                     await asyncio.sleep(2)
                 except Exception as e:
@@ -1427,7 +1501,7 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
             dialogs = await client.get_dialogs()
@@ -1440,7 +1514,9 @@ class AdvancedSpamHandler:
                     await client.forward_messages(group.entity, msg_id, source)
                     forwarded += 1
                     await asyncio.sleep(random.randint(2, 8))
-                except BaseException:
+                except FloodWaitError as e:
+                    await asyncio.sleep(min(e.seconds, 30))
+                except Exception:
                     pass
 
             await msg.edit(
@@ -1464,7 +1540,7 @@ class AdvancedSpamHandler:
         try:
             client = self._get_client(phone, user_id)
             if not client:
-                await msg.edit("❌ Client not found")
+                await msg.edit("❌ Account not connected. Try reconnecting via Account Settings.")
                 return
 
             dialogs = await client.get_dialogs()

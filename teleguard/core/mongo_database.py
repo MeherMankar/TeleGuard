@@ -443,6 +443,12 @@ class MongoDB:
                 [("user_id", 1), ("account_id", 1), ("hash", 1)]
             )
 
+            # spam_users — queried by owner_id in mass invite operations
+            await self.db.spam_users.create_index([("owner_id", 1)])
+            await self.db.spam_users.create_index(
+                [("owner_id", 1), ("user_id", 1)], unique=True
+            )
+
             logger.info("Database indexes created successfully")
         except Exception as e:
             logger.exception("Failed to create required MongoDB indexes")
