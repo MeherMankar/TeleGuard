@@ -168,8 +168,10 @@ class AuthManager:
         if user_id in self._pending_auths:
             self.cancel_auth(user_id)
 
-        # Set OTP protection for phone login
-        if self.bot_manager:
+        # Only set pending_actions if the caller hasn't already set it
+        # (_process_add_account sets action="verify_otp" before calling us;
+        # overwriting it here would break OTP routing).
+        if self.bot_manager and user_id not in self.bot_manager.pending_actions:
             self.bot_manager.pending_actions[user_id] = {
                 "action": "phone_login",
                 "phone": phone,

@@ -235,7 +235,7 @@ class MessageHandlers:
         user_id = event.sender_id
         if action == "add_account":
             await self._process_add_account(event, user_id, message)
-        elif action == "verify_otp":
+        elif action == "verify_otp" or action == "phone_login":
             await self._process_verify_otp(event, user_id, message, user)
         elif action == "verify_2fa" or action == "2fa_password":
             await self._process_verify_2fa(event, user_id, message, user)
@@ -278,20 +278,31 @@ class MessageHandlers:
             await self.auth_manager.start_auth(user_id, phone, use_otp_destroyer=False)
 
             await event.reply(
-                f"📨 OTP sent to {phone}...\n\n⏳ Attempting to fetch code automatically..."
+                f"📨 OTP sent to {phone}\n\n"
+                f"📲 **Enter your verification code:**\n"
+                f"Formats accepted: `12345`, `1 2 3 4 5`, or `1-2-3-4-5`"
             )
 
-            # Try to auto-fetch OTP from the user's existing connected accounts
-            otp_code = None
+            # Only attempt auto-fetch if the user already has connected accounts
+            # that can read the 777000 OTP message on their behalf.
+            # For first-time /add there are no connected clients — skip auto-fetch
+            # entirely so the user isn't left waiting 24s for nothing.
             session_login = getattr(self.bot_manager, "session_login_handler", None)
-            if session_login and user_id in self.bot_manager.user_clients:
+            has_connected = (
+                session_login is not None
+                and bool(self.bot_manager.user_clients.get(user_id))
+            )
+
+            otp_code = None
+            if has_connected:
+                await event.reply("⏳ Attempting to fetch code automatically...")
                 try:
                     for attempt in range(12):       # up to ~24 s, 2 s per attempt
                         await asyncio.sleep(2)
                         try:
                             otp_code = await asyncio.wait_for(
                                 session_login._fetch_otp_from_telegram(user_id, phone),
-                                timeout=5.0,        # cap each attempt at 5 s
+                                timeout=5.0,
                             )
                         except asyncio.TimeoutError:
                             pass
@@ -309,22 +320,13 @@ class MessageHandlers:
                             pass
                 except Exception as auto_err:
                     logger.warning(f"Auto-OTP fetch failed for {phone}: {auto_err}")
-                    # pending_actions already set — user can still type the code manually
 
             if otp_code:
                 # Auto-complete — no user interaction needed
                 logger.info("Auto-fetched OTP for %s; completing authentication", phone)
-                await event.reply(f"✅ OTP auto-fetched. Verifying...")
-                # Reuse _process_verify_otp logic directly
+                await event.reply("✅ OTP auto-fetched. Verifying...")
                 await self._process_verify_otp(event, user_id, otp_code, None)
-            else:
-                # Could not auto-fetch — fall back to asking the user
-                await event.reply(
-                    f"📲 **Enter OTP Code** for {phone}\n\n"
-                    "Reply with the verification code you received.\n"
-                    "Formats: `12345`, `1 2 3 4 5`, or `1-2-3-4-5`\n\n"
-                    "💡 If your code expires immediately, add a space prefix (e.g. ` 12345`)."
-                )
+            # If otp_code is None, the prompt was already sent above — user types the code
         except PhoneNumberInvalidError as e:
             self.pending_actions.pop(user_id, None)
             from ..utils.error_handler import ErrorHandler
@@ -1924,7 +1926,7 @@ class MessageHandlers:
             return
 
         action_map = {
-            "auth": ["add_account", "verify_otp", "verify_2fa", "2fa_password"],
+            "auth": ["add_account", "verify_otp", "verify_2fa", "2fa_password", "phone_login"],
             "2fa_mgmt": ["change_2fa", "remove_2fa", "set_2fa", "change_2fa_current", "remove_2fa_password", "set_2fa_password", "change_2fa_new"],
             "session": ["session_string_login", "import_string_session", "session_phone_login", "validate_session_string", "session_creation_2fa_password"],
             "cleanup": ["cleanup_selection", "bulk_cleanup_selection"],
