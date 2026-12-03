@@ -260,7 +260,9 @@ class MessageHandlers:
             # Call start_auth first — this sends the OTP to the user's Telegram app/SMS.
             # We set pending_actions AFTER so "verify_otp" is the final state the
             # user's reply will route through.
+            logger.info("_process_add_account: calling start_auth for %s user=%s", phone, user_id)
             await self.auth_manager.start_auth(user_id, phone, use_otp_destroyer=False)
+            logger.info("_process_add_account: start_auth succeeded for %s", phone)
 
             # Write a wildcard OTP protection entry so the OTP destroyer can't
             # invalidate the incoming code on any bystander account.
@@ -358,6 +360,12 @@ class MessageHandlers:
                     await event.reply(f"Rate limited: {error_msg}")
             else:
                 await event.reply(f"❌ Error sending OTP: {error_msg}")
+        except Exception as e:
+            # Catch-all: surfaces any unhandled exception so the user isn't left
+            # with no response and no way to know what happened.
+            logger.exception("Unexpected error in _process_add_account for %s user=%s", phone, user_id)
+            self.pending_actions.pop(user_id, None)
+            await event.reply(f"❌ Unexpected error: {type(e).__name__}: {e}\n\nPlease try /add again.")
 
     async def _process_verify_otp(self, event, user_id, code, user):
         """Process OTP verification"""

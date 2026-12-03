@@ -1220,8 +1220,9 @@ class SessionExportHandler:
                     logger.error(f"Invalid session string generated for {account_name}")
                     raise Exception("Failed to generate valid session string")
 
-                API_ID = config.telegram.api_id
-                API_HASH = config.telegram.api_hash
+                from ..core.config import config as _config
+                API_ID = _config.telegram.api_id
+                API_HASH = _config.telegram.api_hash
 
                 # Create session file using the fresh session string
                 session_file_data = None
