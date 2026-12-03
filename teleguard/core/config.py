@@ -37,6 +37,18 @@ class TelegramConfig:
     api_id: int
     api_hash: str
     bot_token: str
+    android_api_id: Optional[int] = None
+    android_api_hash: Optional[str] = None
+
+    @property
+    def user_api_id(self) -> int:
+        """API ID to use for user account authentication (Android if set, else main)."""
+        return self.android_api_id if self.android_api_id else self.api_id
+
+    @property
+    def user_api_hash(self) -> str:
+        """API hash to use for user account authentication."""
+        return self.android_api_hash if self.android_api_hash else self.api_hash
 
     def __post_init__(self):
         """Validate Telegram configuration"""
@@ -227,7 +239,26 @@ class ConfigManager:
         bot_token = os.getenv(ConfigKeys.BOT_TOKEN)
         if not bot_token:
             raise ConfigurationError("BOT_TOKEN environment variable is required")
-        return TelegramConfig(api_id=api_id, api_hash=api_hash, bot_token=bot_token)
+
+        # Optional separate Android API credentials for user account auth.
+        # When set, user logins use these instead of the bot credentials so
+        # Telegram treats the session as a legitimate Android client.
+        android_api_id: Optional[int] = None
+        android_api_hash: Optional[str] = None
+        android_api_id_str = os.getenv("ANDROID_API_ID")
+        android_api_hash_str = os.getenv("ANDROID_API_HASH")
+        if android_api_id_str and android_api_hash_str:
+            try:
+                android_api_id = int(android_api_id_str)
+                android_api_hash = android_api_hash_str
+                logger.info("Android API credentials loaded for user account authentication")
+            except ValueError:
+                logger.warning("ANDROID_API_ID is not a valid integer — ignoring Android credentials")
+
+        return TelegramConfig(
+            api_id=api_id, api_hash=api_hash, bot_token=bot_token,
+            android_api_id=android_api_id, android_api_hash=android_api_hash,
+        )
 
     def _load_database_config(self) -> DatabaseConfig:
         """Load and validate database configuration"""

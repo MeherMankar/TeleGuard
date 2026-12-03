@@ -401,7 +401,7 @@ async def main() -> None:
     # Force rebuild - fixed indentation issue
     startup_time = time.time()
     logger.debug("TeleGuard application starting up")
-    
+
     try:
         # Print startup banner
         print_startup_banner()
@@ -410,7 +410,27 @@ async def main() -> None:
         # Setup signal handlers
         setup_signal_handlers()
         logger.debug("Signal handlers configured")
-        
+
+        # ── Minimal health server — start BEFORE anything else ──────────────
+        # Koyeb sends a SIGTERM to the old instance and immediately health-checks
+        # the new one on PORT.  If the port isn't open yet Koyeb marks the deploy
+        # as failed.  A tiny aiohttp server answers /health with 200 right away;
+        # FastAPI takes over the same port once it's fully initialised and this
+        # runner is shut down.
+        _early_runner = None
+        _early_port = int(os.getenv("PORT", 8080))
+        try:
+            from aiohttp import web as _web
+            _early_app = _web.Application()
+            _early_app.router.add_get("/health", lambda r: _web.Response(text='{"status":"starting"}', content_type="application/json"))
+            _early_app.router.add_get("/", lambda r: _web.Response(text='{"status":"starting"}', content_type="application/json"))
+            _early_runner = _web.AppRunner(_early_app)
+            await _early_runner.setup()
+            await _web.TCPSite(_early_runner, "0.0.0.0", _early_port).start()
+            logger.info("Early health endpoint live on port %d", _early_port)
+        except Exception as _e:
+            logger.debug("Could not start early health endpoint: %s", _e)
+
         # Setup global error handler
         BotLogger.setup_global_error_handler()
         logger.debug("Global error handler configured")
@@ -434,6 +454,14 @@ async def main() -> None:
         # FastAPI handles /health, /ip, AND all /api/* routes on the single PORT
         try:
             from backend.main import start_api_server
+
+            # Free the early health port so FastAPI can bind it
+            if _early_runner is not None:
+                try:
+                    await _early_runner.cleanup()
+                    logger.debug("Early health endpoint stopped; handing port to FastAPI")
+                except Exception:
+                    pass
 
             api_started = asyncio.Event()
             api_server_task = asyncio.create_task(

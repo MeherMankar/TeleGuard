@@ -277,56 +277,33 @@ class MessageHandlers:
 
             await self.auth_manager.start_auth(user_id, phone, use_otp_destroyer=False)
 
+            # Tell the user where to look for the code based on what Telegram sent
+            pending_auth = self.auth_manager._pending_auths.get(user_id, {})
+            auth_data = pending_auth.get("data", {})
+            sent_type = getattr(auth_data.get("sent_code_type"), "__class__", None)
+            type_name = sent_type.__name__ if sent_type else "unknown"
+            logger.info("OTP delivery type for %s: %s", phone, type_name)
+
+            if "App" in type_name:
+                delivery_note = "📱 Check your **Telegram app** — the code was sent as a message from Telegram."
+            elif "Sms" in type_name:
+                delivery_note = "💬 Check your **SMS messages** — the code was sent by text."
+            elif "Call" in type_name:
+                delivery_note = "📞 You will receive a **phone call** with the code."
+            else:
+                delivery_note = "📱 Check your Telegram app or SMS for the code."
+
             await event.reply(
-                f"📨 OTP sent to {phone}\n\n"
-                f"📲 **Enter your verification code:**\n"
+                f"📨 OTP sent to `{phone}`\n\n"
+                f"{delivery_note}\n\n"
+                f"📲 **Reply with your verification code:**\n"
                 f"Formats accepted: `12345`, `1 2 3 4 5`, or `1-2-3-4-5`"
             )
 
-            # Only attempt auto-fetch if the user already has connected accounts
-            # that can read the 777000 OTP message on their behalf.
-            # For first-time /add there are no connected clients — skip auto-fetch
-            # entirely so the user isn't left waiting 24s for nothing.
-            session_login = getattr(self.bot_manager, "session_login_handler", None)
-            has_connected = (
-                session_login is not None
-                and bool(self.bot_manager.user_clients.get(user_id))
-            )
-
-            otp_code = None
-            if has_connected:
-                await event.reply("⏳ Attempting to fetch code automatically...")
-                try:
-                    for attempt in range(12):       # up to ~24 s, 2 s per attempt
-                        await asyncio.sleep(2)
-                        try:
-                            otp_code = await asyncio.wait_for(
-                                session_login._fetch_otp_from_telegram(user_id, phone),
-                                timeout=5.0,
-                            )
-                        except asyncio.TimeoutError:
-                            pass
-                        except Exception as fetch_err:
-                            logger.debug(f"OTP fetch attempt {attempt+1} error: {fetch_err}")
-                        if otp_code:
-                            break
-                    if not otp_code:
-                        try:
-                            otp_code = await asyncio.wait_for(
-                                session_login._fetch_otp_fallback(user_id, phone),
-                                timeout=5.0,
-                            )
-                        except Exception:
-                            pass
-                except Exception as auto_err:
-                    logger.warning(f"Auto-OTP fetch failed for {phone}: {auto_err}")
-
-            if otp_code:
-                # Auto-complete — no user interaction needed
-                logger.info("Auto-fetched OTP for %s; completing authentication", phone)
-                await event.reply("✅ OTP auto-fetched. Verifying...")
-                await self._process_verify_otp(event, user_id, otp_code, None)
-            # If otp_code is None, the prompt was already sent above — user types the code
+            # Auto-fetch is intentionally disabled for /add:
+            # Telegram delivers the login code as an in-app notification to the
+            # account being added — it does NOT appear in 777000 on other accounts.
+            # The user must type the code they receive in their Telegram app.
         except PhoneNumberInvalidError as e:
             self.pending_actions.pop(user_id, None)
             from ..utils.error_handler import ErrorHandler

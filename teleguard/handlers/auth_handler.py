@@ -143,11 +143,14 @@ class AuthManager:
         self.bot_manager = bot_manager
         self.device_snooper = DeviceSnooper(mongodb) if mongodb else None
 
-        # Android API credentials only
+        # Android API credentials — use dedicated Android credentials if configured,
+        # otherwise fall back to the bot's API credentials.
+        # Having separate Android credentials means Telegram treats user logins as
+        # a legitimate Android client, which improves OTP delivery reliability.
         self.api_credentials = {
             "android": {
-                "api_id": config.telegram.api_id,
-                "api_hash": config.telegram.api_hash,
+                "api_id": config.telegram.user_api_id,
+                "api_hash": config.telegram.user_api_hash,
             }
         }
         # Android device profiles — imported from central device_profiles module
@@ -212,6 +215,7 @@ class AuthManager:
     async def _start_normal_auth(self, phone: str) -> Dict[str, any]:
         """Start normal authentication flow with Android device spoofing from central profiles."""
         from teleguard.data.device_profiles import get_random_device
+
         device = get_random_device()
         credentials = self.api_credentials["android"]
 
@@ -222,10 +226,39 @@ class AuthManager:
             **device,
         )
         await retry_async(client.connect)
+        logger.info(
+            "Requesting OTP for %s using api_id=%s device=%s",
+            phone, credentials["api_id"], device.get("device_model", "?"),
+        )
         sent_code = await retry_async(client.send_code_request, phone)
+        sent_type_name = type(getattr(sent_code, "type", None)).__name__
+        logger.info(
+            "OTP requested for %s — type=%s phone_code_hash=%s",
+            phone,
+            sent_type_name,
+            sent_code.phone_code_hash[:8] if sent_code.phone_code_hash else "?",
+        )
+
+        # If Telegram sent to the Telegram app but the account may not have
+        # an active session to receive it, also request an SMS resend so the
+        # user can choose whichever arrives.
+        if "App" in sent_type_name:
+            try:
+                from telethon.tl.functions.auth import ResendCodeRequest
+                resent = await client(
+                    ResendCodeRequest(phone, sent_code.phone_code_hash)
+                )
+                # Update the hash to the new one from the resent code
+                sent_code = resent
+                logger.info("OTP resent as SMS/call for %s — new type=%s",
+                            phone, type(getattr(resent, "type", None)).__name__)
+            except Exception as resend_err:
+                # Resend failing is non-fatal — the app notification may still work
+                logger.debug("Could not resend OTP for %s: %s", phone, resend_err)
         return {
             "phone": phone,
             "phone_code_hash": sent_code.phone_code_hash,
+            "sent_code_type": getattr(sent_code, "type", None),
             "client": client,
         }
 
