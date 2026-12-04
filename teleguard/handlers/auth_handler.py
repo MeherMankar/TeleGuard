@@ -169,7 +169,7 @@ class AuthManager:
         """Start authentication process for a user"""
         # Clean up any existing auth for this user
         if user_id in self._pending_auths:
-            self.cancel_auth(user_id)
+            await self.cancel_auth(user_id)
 
         # Only set pending_actions if the caller hasn't already set it
         # (_process_add_account sets action="verify_otp" before calling us;
@@ -272,7 +272,7 @@ class AuthManager:
 
         # Check if auth has expired (10 minutes timeout)
         if time.time() - auth_info["created_at"] > 600:
-            self.cancel_auth(user_id)
+            await self.cancel_auth(user_id)
             raise ValueError(
                 "❌ Authentication session expired. Please restart the login process."
             )
@@ -413,7 +413,7 @@ class AuthManager:
                     )
                 except PhoneCodeExpiredError:
                     # Telegram server killed the code (security measure)
-                    self.cancel_auth(user_id)
+                    await self.cancel_auth(user_id)
                     raise ValueError(
                         "❌ **Code Expired (Telegram Security)**\n\n"
                         "Telegram's server detected a plain text code and invalidated it immediately.\n\n"

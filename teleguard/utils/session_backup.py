@@ -380,6 +380,30 @@ repository. The bot creates this README only when one is not already present.
         self._request("PUT", endpoint, json_body=payload)
         return True
 
+    def _delete_file(self, path: str) -> bool:
+        """Delete a file from the GitHub repository. Returns True if deleted."""
+        from urllib.parse import quote
+        encoded_path = quote(path, safe="/")
+        endpoint = f"contents/{encoded_path}"
+        status, remote_file = self._request(
+            "GET",
+            endpoint,
+            params={"ref": self.github_branch},
+            allow_status=(404,),
+        )
+        if status == 404:
+            return False  # already gone
+        current_sha = remote_file.get("sha")
+        if not current_sha:
+            return False
+        payload = {
+            "message": f"Delete vault session: {path}",
+            "sha": current_sha,
+            "branch": self.github_branch,
+        }
+        self._request("DELETE", endpoint, json_body=payload)
+        return True
+
     async def push_sessions_batch(self) -> bool:
         """Encrypt and push all account sessions to the configured private repo."""
         if not self.enabled:

@@ -721,7 +721,8 @@ class SessionExportHandler:
     async def _try_auto_fetch_otp(self, user_client, user_id, event):
         """Try to auto-fetch OTP from Telegram"""
         logger.info("Client connected, attempting OTP fetch")
-        request_time = datetime.now()
+        from datetime import timezone
+        request_time = datetime.now(timezone.utc)
         
         for attempt in range(6):
             await asyncio.sleep(3)

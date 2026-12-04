@@ -52,8 +52,9 @@ class OnlineMaker:
                     await self._disable_online_maker(user_id, account_name)
                     break
                 await asyncio.sleep(self._calculate_interval())
-                if self._should_take_break(ping_count):
-                    await asyncio.sleep(random.randint(120, 480))
+                # _should_take_break always returns False — breaks are disabled
+                # because Telegram expires online status after ~5 min and any
+                # sleep longer than that takes the account offline.
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -168,13 +169,19 @@ class OnlineMaker:
         )
 
     def _calculate_interval(self) -> int:
-        """Calculate smart interval based on time of day"""
+        """Calculate interval between online pings.
+        Telegram's online status expires after ~5 minutes, so we must ping
+        at least once every 4 minutes to stay continuously online.
+        """
         import time
         current_hour = time.localtime().tm_hour
         if 6 <= current_hour <= 23:
-            return random.randint(45, 90)
-        return random.randint(90, 180)
+            return random.randint(45, 90)      # daytime: every 45–90s
+        return random.randint(90, 180)         # night: every 90–180s (but < 300s)
 
     def _should_take_break(self, ping_count: int) -> bool:
-        """Determine if should take strategic break"""
-        return ping_count > 0 and ping_count % random.randint(50, 80) == 0
+        """Breaks are intentionally disabled — Telegram expires online status
+        after ~5 minutes, so any break longer than that takes the account offline.
+        The variable interval in _calculate_interval provides enough variation
+        to look natural without going offline."""
+        return False
